@@ -4,10 +4,10 @@
 #include <string.h>
 
 enum tokenType {
-	IDENTIFIER, NUMBER,
+	IDENTIFIER, NUMBER, STRING,
 	CHAR_EOF, CHAR_HLS, CHAR_LLS,
 	CHAR_ARRS, CHAR_ARRE, CHAR_ENDL,
-	OBJ_FUNC, OBJ_VAR,
+	OBJ_FUNC, OBJ_VAR, OBJ_ASM,
 	SUB_SET,
 	TYPE_DWORD, TYPE_WORD, TYPE_BYTE
 };
@@ -25,6 +25,7 @@ struct Token tokenList[] = {
 	{ ";", CHAR_ENDL },
 	{ "func", OBJ_FUNC },
 	{ "var", OBJ_VAR },
+	{ "asm", OBJ_ASM },
 	{ "set", SUB_SET },
 	{ "dword", TYPE_DWORD },
 	{ "word", TYPE_WORD },
@@ -99,8 +100,23 @@ void tokenize(char* file) {
 				cptr = num;
 				goto _endtoken;
 			}
+			else if(*cptr == '\"') {
+				cptr++;
+				printf("String!\n");
+				code->type = STRING;
+				code->line = linenum;
+				code->column = cptr - line + 1;
+				code->data = malloc(strcspn(cptr, "\"\n"));
+				memcpy(code->data, cptr, strcspn(cptr, "\"\n"));
 
-			printf("%.*s\n", strcspn(cptr, " :;,.{}\n"), cptr);
+				code->n = malloc(sizeof(struct TokenData));
+				code = code->n;
+				code->type = CHAR_EOF;
+
+				cptr += strcspn(cptr, "\"\n") + 1;
+				goto _endtoken;
+			}
+			printf("%.*s\n", (int)strcspn(cptr, " :;,.{}\n"), cptr);
 
 			code->type = IDENTIFIER;
 			code->line = linenum;
@@ -146,7 +162,7 @@ int T_istype(enum tokenType t) {
 
 enum ASTType {
 	AST_FUNC, AST_ROOT, AST_VARIABLE, AST_SETVAR,
-	AST_VALUE, AST_NUMBER
+	AST_VALUE, AST_NUMBER, AST_END, AST_ASM
 };
 
 struct ASTCode {
@@ -188,6 +204,10 @@ struct ASTNest {
 	enum ASTType type;
 };
 
+struct ASTEnd {
+	struct ASTCode* code;
+};
+
 struct ASTCode* codeTree;
 void stree() {
 	printf("Tokenizing! %d\n", ctoken->type);
@@ -201,11 +221,30 @@ void stree() {
 
 	nestArr[nestCount].type = AST_ROOT;
 
-	while(code->type != CHAR_EOF) {
+	while(1) {
 		switch(nestArr[nestCount].type) {
 		case AST_FUNC:
 		case AST_ROOT:
 			switch(code->type) {
+			case OBJ_ASM:
+				code = code->n;
+
+				x->code = code;
+				x->type = AST_ASM;
+				x->n = malloc(sizeof(struct ASTCode));
+
+				printf("%d", code->type);
+				if(code->type != STRING)
+					err(code, "Expected String after Assembly");
+
+				x->data = code->data;
+				code = code->n;
+
+				if(code->type != CHAR_ENDL)
+					err(code, "Expected ENDL after Assembly");
+
+				x = x->n;
+				break;
 			case OBJ_FUNC:
 				code = code->n;
 				x->code = code;
@@ -218,6 +257,7 @@ void stree() {
 				func->in = malloc(sizeof(struct ASTArray));
 				func->out = malloc(sizeof(struct ASTArray));
 
+				x = func->code;
 				nestArr[nestCount++].code = x->n;
 				nestArr[nestCount].type = AST_FUNC;
 
@@ -259,7 +299,6 @@ void stree() {
 
 				if(code->type != CHAR_ARRS)
 					err(code, "Expected '{'");
-				code = code->n;
 				break;
 
 			case OBJ_VAR:
@@ -284,9 +323,9 @@ void stree() {
 
 				if(code->type != CHAR_ENDL)
 					err(code, "Expected ENDL symbol after Variable Definition");
-				code = code->n;
 
 				printf("Variable[%d]! %s\n", var->size, var->name);
+				x = x->n;
 				break;
 
 			case SUB_SET:
@@ -303,7 +342,6 @@ void stree() {
 
 				set->name = code->data;
 				set->value = malloc(sizeof(struct ASTValue));
-				code = code->n;
 
 				dx = (struct ASTValue*)set->value;
 
@@ -311,12 +349,21 @@ void stree() {
 				nestArr[nestCount].type = AST_VALUE;
 
 				printf("Set %s!\n", set->name);
+				x = x->n;
 				break;
 			
 			case CHAR_ARRE:
 				switch(nestArr[nestCount].type) {
 				case AST_FUNC:
+					code = code->n;
+					x->code = code;
+					x->type = AST_END;
+					x->data = malloc(sizeof(struct ASTEnd));
+
+					struct ASTEnd* end = x->data;
+
 					x = nestArr[nestCount].code;
+					end->code = x;
 					break;
 				default:
 					err(code, "Nest Exit Error");
@@ -324,8 +371,9 @@ void stree() {
 				}
 
 				nestCount--;
-				code = code->n;
 				break;
+			case CHAR_EOF:
+				return;
 			default:
 				err(code, "Unknown Token");
 				exit(1);
@@ -337,11 +385,9 @@ void stree() {
 				printf("num %ld\n", *(long*)code->data);
 				dx->type = AST_NUMBER;
 				dx->data = code->data;
-				code = code->n;
 				break;
 			case CHAR_ENDL:
 				nestCount--;
-				code = code->n;
 				break;
 			default:
 				printf("%d\n", code->type);
@@ -351,17 +397,102 @@ void stree() {
 		default:
 			err(code, "Impossible Error");
 		}
+		if(code->type == CHAR_EOF)
+			return;
+		code = code->n;
 	}
 }
 
-char* buff;
-void irgen() {
-	
+char* regArray[] = {
+	0, "eax", "ecx", "ebx", "edx"
+};
+
+void irgen(char* file) {
+	printf("Generating IR!\n");
+	FILE* fp = fopen(file, "w");
+	struct ASTCode* code = codeTree;
+	struct ASTValue* data;
+	char* modname; int modtmem;
+	int nestc = 0;
+	int modstage = 0; int regnum = 0; int regdone = 0;
+	while(code) {
+		switch(modstage) {
+		case 0:
+			switch(code->type) {
+			case AST_ASM:
+				fprintf(fp, "%s\n", (char*)(code->data));
+				code = code->n;
+				break;
+			case AST_FUNC:
+				nestc++;
+				modname = ((struct ASTFunction*)(code->data))->name;
+				fprintf(fp, "_%s: \n", modname);
+				fprintf(fp, "\tpush ebp\n");
+				fprintf(fp, "\tmov ebp, esp\n");
+				fprintf(fp, "\tadd ebp, _4L_%s.TMEM\n", modname);
+				code = ((struct ASTFunction*)(code->data))->code;
+				modtmem = 0;
+				break;
+			case AST_VARIABLE:
+				fprintf(fp, "_%s.%s equ %d\n", modname,
+					((struct ASTVariable*)(code->data))->name, modtmem);
+				modtmem += ((struct ASTVariable*)(code->data))->size;
+				code = code->n;
+				break;
+			case AST_SETVAR:
+				if(regdone) {
+					fprintf(fp, "\tmov dword[ebp+_%s.%s], %s\n", modname,
+						((struct ASTSetVar*)(code->data))->name,
+						regArray[1]);
+					code = code->n;
+				}
+				else {
+					data = ((struct ASTSetVar*)(code->data))->value;
+					modstage = 1;
+					regnum = 1;
+				}
+				break;
+			case AST_END:
+				nestc--;
+				if(nestc == -1)
+					return;
+				fprintf(fp, "_4L_%s.TMEM equ %d\n", modname, modtmem);
+				fprintf(fp, "\tpop ebp\n");
+				fprintf(fp, "\tret\n");
+				break;
+			default:
+				err(code->code, "Undefined");
+			}
+			break;
+		case 1:
+			switch(data->type) {
+			case AST_NUMBER:
+				fprintf(fp, "\tmov %s, 0x%08lx\n", regArray[regnum],
+					*(long*)(data->data));
+				regnum--;
+				break;
+			default:
+				err(code->code, "Unknown");
+			}
+
+			if(!regnum) {
+				modstage = 0;
+				regdone = 1;
+			}
+
+			break;
+		}
+		fflush(fp);
+	}
 }
 
 int main(int argc, char** argv) {
-	if(argc != 2)
+	if(argc != 4)
 		printf("Arg\n");
 	tokenize(argv[1]);
 	stree();
+	irgen(argv[2]);
+	char sysexec[32];
+	sprintf(sysexec, "nasm -fbin %s -o %s", argv[2], argv[3]);
+	system(sysexec);
 }

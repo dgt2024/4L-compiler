@@ -1,4 +1,6 @@
+asm "use32";
 func dword dword: dword dword: main {
-	var dwrd s;
+	var dword s;
+	var dword x;
 	set s 14;
 }
