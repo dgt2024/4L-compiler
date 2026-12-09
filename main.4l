@@ -1,0 +1,4 @@
+func dword dword: dword dword: main {
+	var dwrd s;
+	set s 14;
+}
