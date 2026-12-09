@@ -7,8 +7,9 @@ enum tokenType {
 	IDENTIFIER, NUMBER, STRING,
 	CHAR_EOF, CHAR_HLS, CHAR_LLS,
 	CHAR_ARRS, CHAR_ARRE, CHAR_ENDL,
-	OBJ_FUNC, OBJ_VAR, OBJ_ASM, OBJ_ARGS,
-	SUB_SET,
+	OBJ_FUNC, OBJ_VAR, OBJ_ASM,
+	OBJ_ARGS, OBJ_RETURN,
+	SUB_SET, SUB_CALL,
 	TYPE_DWORD, TYPE_WORD, TYPE_BYTE
 };
 
@@ -27,7 +28,9 @@ struct Token tokenList[] = {
 	{ "var", OBJ_VAR },
 	{ "asm", OBJ_ASM },
 	{ "argument", OBJ_ARGS },
+	{ "return", OBJ_RETURN },
 	{ "set", SUB_SET },
+	{ "call", SUB_CALL },
 	{ "dword", TYPE_DWORD },
 	{ "word", TYPE_WORD },
 	{ "byte", TYPE_BYTE }
@@ -163,7 +166,8 @@ int T_istype(enum tokenType t) {
 
 enum ASTType {
 	AST_FUNC, AST_ROOT, AST_VARIABLE, AST_SETVAR,
-	AST_VALUE, AST_NUMBER, AST_END, AST_ASM, AST_ARGS
+	AST_VALUE, AST_NUMBER, AST_END, AST_ASM, AST_ARGS,
+	AST_RETURN, AST_CALL
 };
 
 struct ASTCode {
@@ -221,14 +225,15 @@ void stree() {
 	nestArr[nestCount].type = AST_ROOT;
 
 	while(1) {
+		printf("T=%d\n", code->type);
 		switch(nestArr[nestCount].type) {
 		case AST_FUNC:
 		case AST_ROOT:
 			switch(code->type) {
-			case OBJ_ARGS:
+			case OBJ_RETURN:
 				code = code->n;
 				x->code = code;
-				x->type = AST_ARGS;
+				x->type = AST_RETURN;
 				x->data = malloc(sizeof(struct ASTArray));
 				x->n = malloc(sizeof(struct ASTCode));
 
@@ -237,6 +242,25 @@ void stree() {
 					i->data = code;
 					i->n = malloc(sizeof(struct ASTArray));
 					i = i->n;
+					code = code->n;
+				}
+
+				if(code->type != CHAR_ENDL)
+					err(code, "Expected ENDL after Return");
+				x = x->n;
+				break;
+			case OBJ_ARGS:
+				code = code->n;
+				x->code = code;
+				x->type = AST_ARGS;
+				x->data = malloc(sizeof(struct ASTArray));
+				x->n = malloc(sizeof(struct ASTCode));
+
+				struct ASTArray* i2 = x->data;
+				while(code->type == IDENTIFIER) {
+					i2->data = code;
+					i2->n = malloc(sizeof(struct ASTArray));
+					i2 = i2->n;
 					code = code->n;
 				}
 
@@ -339,11 +363,27 @@ void stree() {
 				printf("Set %s!\n", set->name);
 				x = x->n;
 				break;
-			
+			case SUB_CALL:
+				code = code->n;
+				x->code = code;
+				x->type = AST_CALL;
+				x->n = malloc(sizeof(struct ASTCode));
+
+				if(code->type != IDENTIFIER)
+					err(code, "Expected Identifier in Call");
+
+				x->data = code->data;
+				code = code->n;
+
+				if(code->type != CHAR_ENDL)
+					err(code, "Expected ENDL in Call");
+
+				printf("Calling!\n");
+				x = x->n;
+				break;
 			case CHAR_ARRE:
 				switch(nestArr[nestCount].type) {
 				case AST_FUNC:
-					code = code->n;
 					x->code = code;
 					x->type = AST_END;
 					x->data = malloc(sizeof(struct ASTEnd));
@@ -352,13 +392,13 @@ void stree() {
 
 					x = nestArr[nestCount].code;
 					end->code = x;
+					nestCount--;
+					x = x->n;
 					break;
 				default:
 					err(code, "Nest Exit Error");
 					break;
 				}
-
-				nestCount--;
 				break;
 			case CHAR_EOF:
 				return;
@@ -408,6 +448,21 @@ void irgen(char* file) {
 		switch(modstage) {
 		case 0:
 			switch(code->type) {
+			case AST_CALL:
+				fprintf(fp, "\tcall _%s\n", (char*)code->data);
+				code = code->n;
+				break;
+			case AST_RETURN:{
+				struct ASTArray* arr = code->data;
+				int arrc = 1;
+				while(arr->n) {
+					fprintf(fp, "\tmov %s, dword[ebp+_%s.%s]\n", regArray[arrc], modname, arr->data->data);
+					arr = arr->n;
+					arrc++;
+				}
+				code = code->n;
+				break;
+			}
 			case AST_ARGS:{
 				struct ASTArray* arr = code->data;
 				int arrc = 1;

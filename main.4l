@@ -1,6 +1,9 @@
 asm "use32";
 func main {
-	argument x y;
-	var dword s;
-	set s 14;
+	var dword a;
+	var dword b;
+	set a 10;
+	set b 20;
+	return a b;
+	call add;
 }
