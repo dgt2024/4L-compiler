@@ -1,6 +1,6 @@
 asm "use32";
-func dword dword: dword dword: main {
+func main {
+	argument x y;
 	var dword s;
-	var dword x;
 	set s 14;
 }

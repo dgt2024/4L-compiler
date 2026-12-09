@@ -7,7 +7,7 @@ enum tokenType {
 	IDENTIFIER, NUMBER, STRING,
 	CHAR_EOF, CHAR_HLS, CHAR_LLS,
 	CHAR_ARRS, CHAR_ARRE, CHAR_ENDL,
-	OBJ_FUNC, OBJ_VAR, OBJ_ASM,
+	OBJ_FUNC, OBJ_VAR, OBJ_ASM, OBJ_ARGS,
 	SUB_SET,
 	TYPE_DWORD, TYPE_WORD, TYPE_BYTE
 };
@@ -26,6 +26,7 @@ struct Token tokenList[] = {
 	{ "func", OBJ_FUNC },
 	{ "var", OBJ_VAR },
 	{ "asm", OBJ_ASM },
+	{ "argument", OBJ_ARGS },
 	{ "set", SUB_SET },
 	{ "dword", TYPE_DWORD },
 	{ "word", TYPE_WORD },
@@ -162,7 +163,7 @@ int T_istype(enum tokenType t) {
 
 enum ASTType {
 	AST_FUNC, AST_ROOT, AST_VARIABLE, AST_SETVAR,
-	AST_VALUE, AST_NUMBER, AST_END, AST_ASM
+	AST_VALUE, AST_NUMBER, AST_END, AST_ASM, AST_ARGS
 };
 
 struct ASTCode {
@@ -179,8 +180,6 @@ struct ASTArray {
 
 struct ASTFunction {
 	struct ASTCode* code;
-	struct ASTArray* in;
-	struct ASTArray* out;
 	char* name;
 };
 
@@ -226,6 +225,25 @@ void stree() {
 		case AST_FUNC:
 		case AST_ROOT:
 			switch(code->type) {
+			case OBJ_ARGS:
+				code = code->n;
+				x->code = code;
+				x->type = AST_ARGS;
+				x->data = malloc(sizeof(struct ASTArray));
+				x->n = malloc(sizeof(struct ASTCode));
+
+				struct ASTArray* i = x->data;
+				while(code->type == IDENTIFIER) {
+					i->data = code;
+					i->n = malloc(sizeof(struct ASTArray));
+					i = i->n;
+					code = code->n;
+				}
+
+				if(code->type != CHAR_ENDL)
+					err(code, "Expected ENDL after Arguments");
+				x = x->n;
+				break;
 			case OBJ_ASM:
 				code = code->n;
 
@@ -254,40 +272,10 @@ void stree() {
 
 				struct ASTFunction* func = x->data;
 				func->code = malloc(sizeof(struct ASTCode));
-				func->in = malloc(sizeof(struct ASTArray));
-				func->out = malloc(sizeof(struct ASTArray));
 
 				x = func->code;
 				nestArr[nestCount++].code = x->n;
 				nestArr[nestCount].type = AST_FUNC;
-
-				struct ASTArray* d;
-
-				d = func->in;
-				while(T_istype(code->type)) {
-					d->data = code;
-					d->n = malloc(sizeof(struct ASTArray));
-					d = d->n;
-					code = code->n;
-				}
-
-				printf("%d\n", code->type);
-
-				if(code->type != CHAR_HLS)
-					err(code, "Expected HLS");
-				code = code->n;
-
-				d = func->out;
-				while(T_istype(code->type)) {
-					d->data = code;
-					d->n = malloc(sizeof(struct ASTArray));
-					d = d->n;
-					code = code->n;
-				}
-
-				if(code->type != CHAR_HLS)
-					err(code, "Expected HLS");
-				code = code->n;
 
 				if(code->type != IDENTIFIER)
 					err(code, "Expected Function Identifier");
@@ -382,12 +370,13 @@ void stree() {
 		case AST_VALUE:
 			switch(code->type) {
 			case NUMBER:
-				printf("num %ld\n", *(long*)code->data);
-				dx->type = AST_NUMBER;
-				dx->data = code->data;
-				break;
-			case CHAR_ENDL:
-				nestCount--;
+				if(code->n->type == CHAR_ENDL) {
+					printf("num %ld\n", *(long*)code->data);
+					dx->type = AST_NUMBER;
+					dx->data = code->data;
+					code = code->n;
+					nestCount--;
+				}
 				break;
 			default:
 				printf("%d\n", code->type);
@@ -404,7 +393,7 @@ void stree() {
 }
 
 char* regArray[] = {
-	0, "eax", "ecx", "ebx", "edx"
+	0, "eax", "ecx", "edx", "ebx", "esi", "edi"
 };
 
 void irgen(char* file) {
@@ -419,6 +408,19 @@ void irgen(char* file) {
 		switch(modstage) {
 		case 0:
 			switch(code->type) {
+			case AST_ARGS:{
+				struct ASTArray* arr = code->data;
+				int arrc = 1;
+				while(arr->n) {
+					fprintf(fp, "_%s.%s equ %d\n", modname, arr->data->data, modtmem);
+					fprintf(fp, "\tmov dword[ebp+_%s.%s], %s\n", modname, arr->data->data, regArray[(sizeof(regArray) / sizeof(char*)) - arrc]);
+					arr = arr->n;
+					modtmem += 4;
+					arrc++;
+				}
+				code = code->n;
+				break;
+			}
 			case AST_ASM:
 				fprintf(fp, "%s\n", (char*)(code->data));
 				code = code->n;
